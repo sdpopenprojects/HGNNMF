@@ -20,10 +20,14 @@ import argparse
 from tqdm import tqdm
 import pandas as pd
 import ast
+import numpy as np
+import time
 
+from utilities.PerformanceMeasure import get_measure
+from utilities.RankMeasure import rank_measure
 from myProjectUtils import MyUtils, MyAccumulator
 
-prediction_dir = "output/prediction/HGNNMF_DEBUG/"
+prediction_dir = "output/prediction/HGSFEM_new/"
 if not os.path.exists(prediction_dir):
     os.makedirs(prediction_dir)
 
@@ -287,7 +291,7 @@ class MyGCN2Defect(nn.Module):
             return torch.concat((traMetricsF, graphTraMetricsF), dim=1)
 
 
-class MyHGNNMF(nn.Module):
+class MyHGSFEM(nn.Module):
     def __init__(
         self,
         h_dim,
@@ -297,7 +301,7 @@ class MyHGNNMF(nn.Module):
         layers,
         traditionalMetricsDim=18,
     ) -> None:
-        super(MyHGNNMF, self).__init__()
+        super(MyHGSFEM, self).__init__()
         self.subgraphEncoder = MyGATv2(
             h_dim, num_heads, feat_dropout, attn_dropout, layers
         )
@@ -314,7 +318,7 @@ class MyHGNNMF(nn.Module):
     def forward(self, subGraphs, g, traFeat):
         with g.local_scope():
             globalNodeFeat = []
-
+            # 原先做法
             for subgraph in subGraphs:
                 feat = self.__getFeature(subgraph)
                 h = self.subgraphEncoder(subgraph, feat)
@@ -328,11 +332,50 @@ class MyHGNNMF(nn.Module):
             return self.myclassify(gH)
 
 
+# def evaluate(net, testDataLoader, testCFGDataset, device):
+#     with torch.no_grad():
+#         preds = []
+#         labels = []
+#         for input_nodes, output_nodes, blocks in testDataLoader:
+#             X = blocks[-1].dstdata["feat"].to(device)
+
+#             subGraphs = []
+#             for tmpNode in output_nodes:
+#                 tmpg = testCFGDataset.graphs[tmpNode]
+#                 subGraphs.append(tmpg.to(device))
+
+#             y = blocks[-1].dstdata["label"].to(device, dtype=torch.int64)
+
+#             blocks = [block.to(device) for block in blocks]
+#             y_hat = net(subGraphs, blocks[0], X)
+
+#             y_hat = torch.argmax(y_hat, dim=1)
+
+#             preds.extend(y_hat.tolist())
+#             labels.extend(y.tolist())
+
+#         preds = torch.tensor(preds)
+#         labels = torch.tensor(labels)
+
+#         return (
+#             torchmetrics.functional.precision(preds, labels, "binary"),
+#             torchmetrics.functional.recall(preds, labels, "binary"),
+#             torchmetrics.functional.fbeta_score(preds, labels, "binary", beta=1.0),
+#             torchmetrics.functional.auroc(preds.to(torch.float32), labels, "binary"),
+#             torchmetrics.functional.matthews_corrcoef(preds, labels, "binary"),
+#         )
 def evaluate(net, testDataLoader, testCFGDataset, device):
+
+    net.eval()
+
     with torch.no_grad():
+
         preds = []
+        probs = []
         labels = []
+
         for input_nodes, output_nodes, blocks in testDataLoader:
+
             X = blocks[-1].dstdata["feat"].to(device)
 
             subGraphs = []
@@ -343,24 +386,24 @@ def evaluate(net, testDataLoader, testCFGDataset, device):
             y = blocks[-1].dstdata["label"].to(device, dtype=torch.int64)
 
             blocks = [block.to(device) for block in blocks]
-            y_hat = net(subGraphs, blocks[0], X)
 
-            y_hat = torch.argmax(y_hat, dim=1)
+            logits = net(subGraphs, blocks[0], X)
 
-            preds.extend(y_hat.tolist())
-            labels.extend(y.tolist())
+            prob = torch.softmax(logits, dim=1)[:, 1]
 
-        preds = torch.tensor(preds)
-        labels = torch.tensor(labels)
+            pred = (prob >= 0.5).long()
 
-        return (
-            torchmetrics.functional.precision(preds, labels, "binary"),
-            torchmetrics.functional.recall(preds, labels, "binary"),
-            torchmetrics.functional.fbeta_score(preds, labels, "binary", beta=1.0),
-            torchmetrics.functional.auroc(preds.to(torch.float32), labels, "binary"),
-            torchmetrics.functional.matthews_corrcoef(preds, labels, "binary"),
-        )
+            preds.extend(pred.cpu().numpy())
+            probs.extend(prob.cpu().numpy())
+            labels.extend(y.cpu().numpy())
 
+    net.train()
+
+    return (
+        np.array(labels),
+        np.array(preds),
+        np.array(probs)
+    )
 
 def trainEpoch(net, trainDataLoader, loss, weight, updater, trainCFGDataset, device):
     metric = MyAccumulator(3)
@@ -418,21 +461,21 @@ def train(
             device,
         )
 
-        evam = evaluate(net, testDataLoader, testCFGDataset, device)
+#         evam = evaluate(net, testDataLoader, testCFGDataset, device)
 
-        if epoch % 64 == 0:
-            print(
-                "Epoch {}: train loss {:.4f}  train acc: {:.5f}  test acc {:.5f}  test P {:.5f}  test R {:.5f}\n".format(
-                    epoch, train_loss, train_acc, evam[0], evam[1], evam[2]
-                ),
-                flush=True,
-            )
+#         if epoch % 64 == 0:
+#             print(
+#                     "Epoch {}: train loss {:.4f}  train acc: {:.5f}  test P {:.5f}  test R {:.5f}".format(
+#                         epoch, train_loss, train_acc, evam[0].item(), evam[1].item()
+#                     ),
+#                     flush=True
+#                 )
 
 
 def sdpProcess(trainProjectName, trainVersion, testProjectName, testVersion, device):
 
-    lr, epochs, batchSize = (1e-3, 500, 64)  # 1e-4, 200, 32   1e-4, 16, 16
-    hDim, numHeads, layers, dropout = 32, 5, 4, 0.3  # 30, 5, 2, 0.2  32, 3, 2, 0.3
+    lr, epochs, batchSize = (1e-4, 200, 32)  # 1e-4, 200, 32   1e-4, 16, 16
+    hDim, numHeads, layers, dropout = 32, 3, 3, 0.3  # 30, 5, 2, 0.2  32, 3, 2, 0.3
 
     trainCDNDataSet, testCDNDataSet = MyCDNDataset(
         trainProjectName, trainVersion, trainProjectName == testProjectName
@@ -458,7 +501,7 @@ def sdpProcess(trainProjectName, trainVersion, testProjectName, testVersion, dev
         drop_last=False,
     )
 
-    model = MyHGNNMF(
+    model = MyHGSFEM(
         hDim,
         numHeads,
         dropout,
@@ -470,6 +513,7 @@ def sdpProcess(trainProjectName, trainVersion, testProjectName, testVersion, dev
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, eps=1e-5)
 
     weight = MyUtils.class_weight(trainCDNDataSet.labels.numpy(), device)
+    train_start = time.time()
     train(
         model,
         trainDataLoader,
@@ -481,8 +525,57 @@ def sdpProcess(trainProjectName, trainVersion, testProjectName, testVersion, dev
         testCFGDataset,
         device,
     )
+    train_time = time.time() - train_start
+    pred_start = time.time()
+    true_y, predict_y, predict_prob = evaluate(
+        model,
+        testDataLoader,
+        testCFGDataset,
+        device
+    )
+    pred_time = time.time() - pred_start
 
-    return evaluate(model, testDataLoader, testCFGDataset, device)
+    # 读取 LOC
+    nodes_file = f"./data/graph/cdn/raw/{testProjectName}/{testVersion}/nodes.csv"
+    nodes_df = pd.read_csv(nodes_file)
+    # 第28列对应CodeLineCount
+    LOC = [
+        ast.literal_eval(metrics)[27]
+        for metrics in nodes_df["node_metrics"]
+    ]
+
+    LOC = np.array(LOC)
+
+    # 计算分类指标
+    precision, recall, pf, F1, AUC, g_measure, g_mean, bal, MCC = get_measure(
+        true_y, predict_y
+    )
+
+    # 计算排序指标
+    Popt, cErecall, cEprecision, cEfmeasure, cMCC, cPMI, cIFA, cPCI, c_ROI_PII, c_ROI_PCI, ceIFA, mRecall, mPrecision, mfmeasure, mMCC, mPMI, mIFA, mPCI, m_ROI_PII, m_ROI_PCI, meIFA = rank_measure(
+        predict_prob,
+        LOC,
+        true_y
+    )
+
+    # 构造 measure 列表
+    measure = [
+        precision, recall, pf, F1, AUC,
+        g_measure, g_mean, bal, MCC,
+        Popt, cErecall, cEprecision,
+        cEfmeasure, cMCC, cPMI,
+        cIFA, cPCI, c_ROI_PII,
+        c_ROI_PCI, ceIFA,
+        mRecall, mPrecision,
+        mfmeasure, mMCC,
+        mPMI, mIFA, mPCI,
+        m_ROI_PII, m_ROI_PCI, meIFA,
+        train_time,
+        pred_time
+    ]
+
+    return measure
+
 
 
 if __name__ == "__main__":
