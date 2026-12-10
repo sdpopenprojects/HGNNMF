@@ -5,6 +5,9 @@ import torch.nn.functional as F
 import torchmetrics
 import pandas as pd
 from tqdm import tqdm
+from utilities.PerformanceMeasure import get_measure
+from utilities.RankMeasure import rank_measure
+import ast
 
 
 class MyUtils(object):
@@ -52,27 +55,27 @@ class MyUtils(object):
 
     @staticmethod
     def commonMain(
-        runTimes,
-        trainProjectName,
-        trainProjectVersion,
-        testProjectName,
-        testProjectVersion,
-        prediction_dir,
-        sdpProcess,
+            runTimes,
+            trainProjectName,
+            trainProjectVersion,
+            testProjectName,
+            testProjectVersion,
+            prediction_dir,
+            sdpProcess,
     ):
         predictionDF = pd.DataFrame(
             {
-                "RunTimes": [],
-                "TrainProjectName": [],
-                "TrainProjectVersion": [],
-                "TestProjectName": [],
-                "TestProjectVersion": [],
-                "P": [],
-                "R": [],
-                "F1": [],
-                "AUC": [],
+                "RunTimes": [], "TrainProjectName": [], "TrainProjectVersion": [],
+                "TestProjectName": [], "TestProjectVersion": [],
+                "precision": [], "recall": [], "pf": [], "F1": [], "AUC": [], "g_measure": [], "g_mean": [], "bal": [],
                 "MCC": [],
-            },
+                "Popt": [], "cErecall": [], "cEprecision": [], "cEfmeasure": [], "cMCC": [], "cPMI": [], "cIFA": [],
+                "cPCI": [],
+                "c_ROI_PII": [], "c_ROI_PCI": [], "ceIFA": [], "mRecall": [], "mPrecision": [], "mfmeasure": [],
+                "mMCC": [],
+                "mPMI": [], "mIFA": [], "mPCI": [], "m_ROI_PII": [], "m_ROI_PCI": [], "meIFA": [], "train_time": [],
+                "pred_time": []
+            }
         )
         predictionDF = predictionDF.astype(
             {
@@ -81,11 +84,13 @@ class MyUtils(object):
                 "TrainProjectVersion": str,
                 "TestProjectName": str,
                 "TestProjectVersion": str,
-                "P": float,
-                "R": float,
-                "F1": float,
-                "AUC": float,
-                "MCC": float,
+                "precision": float, "recall": float, "pf": float, "F1": float, "AUC": float,
+                "g_measure": float, "g_mean": float, "bal": float, "MCC": float,
+                "Popt": float, "cErecall": float, "cEprecision": float, "cEfmeasure": float, "cMCC": float,
+                "cPMI": float, "cIFA": float, "cPCI": float, "c_ROI_PII": float, "c_ROI_PCI": float, "ceIFA": float,
+                "mRecall": float, "mPrecision": float, "mfmeasure": float, "mMCC": float,
+                "mPMI": float, "mIFA": float, "mPCI": float, "m_ROI_PII": float, "m_ROI_PCI": float, "meIFA": float,
+                "train_time": float, "pred_time": float
             }
         )
 
@@ -119,11 +124,46 @@ class MyUtils(object):
                             "TrainProjectVersion": [trainProjectVersion],
                             "TestProjectName": [testProjectName],
                             "TestProjectVersion": [testProjectVersion],
-                            "P": [evam[0].item()],
-                            "R": [evam[1].item()],
-                            "F1": [evam[2].item()],
-                            "AUC": [evam[3].item()],
-                            "MCC": [evam[4].item()],
+
+                            # ===== classification =====
+                            "precision": [evam[0]],
+                            "recall": [evam[1]],
+                            "pf": [evam[2]],
+                            "F1": [evam[3]],
+                            "AUC": [evam[4]],
+                            "g_measure": [evam[5]],
+                            "g_mean": [evam[6]],
+                            "bal": [evam[7]],
+                            "MCC": [evam[8]],
+
+                            # ===== core effort =====
+                            "Popt": [evam[9]],
+                            "cErecall": [evam[10]],
+                            "cEprecision": [evam[11]],
+                            "cEfmeasure": [evam[12]],
+                            "cMCC": [evam[13]],
+                            "cPMI": [evam[14]],
+                            "cIFA": [evam[15]],
+                            "cPCI": [evam[16]],
+                            "c_ROI_PII": [evam[17]],
+                            "c_ROI_PCI": [evam[18]],
+                            "ceIFA": [evam[19]],
+
+                            # ===== mining metrics =====
+                            "mRecall": [evam[20]],
+                            "mPrecision": [evam[21]],
+                            "mfmeasure": [evam[22]],
+                            "mMCC": [evam[23]],
+                            "mPMI": [evam[24]],
+                            "mIFA": [evam[25]],
+                            "mPCI": [evam[26]],
+                            "m_ROI_PII": [evam[27]],
+                            "m_ROI_PCI": [evam[28]],
+                            "meIFA": [evam[29]],
+
+                            # ===== time =====
+                            "train_time": [evam[30]],
+                            "pred_time": [evam[31]],
                         },
                     ),
                 ],
@@ -132,86 +172,124 @@ class MyUtils(object):
 
             MyUtils.printMetrics(evam)
 
-        predictionDF.to_csv(
-            prediction_dir
-            + "{}_{}-{}_{}.csv".format(
-                trainProjectName,
-                trainProjectVersion,
-                testProjectName,
-                testProjectVersion,
-            ),
-            index=None,
-        )
+            predictionDF.to_csv(
+                prediction_dir
+                + "{}_{}-{}_{}.csv".format(
+                    trainProjectName,
+                    trainProjectVersion,
+                    testProjectName,
+                    testProjectVersion,
+                ),
+                index=None,
+            )
 
     @staticmethod
     def printMetrics(metrics):
+        # 安全地获取值，无论是张量还是浮点数
+        def safe_item(val):
+            return val.item() if hasattr(val, 'item') else val
+
         print(
             "===========P=============\n{}\n===========R=============\n{}\n===========F1=============\n{}\n===========AUC=============\n{}\n===========MCC=============\n{}".format(
-                metrics[0].item(),
-                metrics[1].item(),
-                metrics[2].item(),
-                metrics[3].item(),
-                metrics[4].item(),
+                safe_item(metrics[0]),
+                safe_item(metrics[1]),
+                safe_item(metrics[3]),
+                safe_item(metrics[4]),
+                safe_item(metrics[8]),
             ),
             flush=True,
         )
 
     @staticmethod
-    def evaluate(net, data_iter, device, computeF1=False):
+    def evaluate(net, data_iter, device, testProjectName, testVersion, computeF1=False):
         if isinstance(net, torch.nn.Module):
             net.eval()
         net.to(device)
 
-        labels, preds = [], []
+        labels, preds, probs = [], [], []
 
         with torch.no_grad():
             for X, y in data_iter:
                 X = X.to(device)
                 y = y.to(device)
                 y_hat = net(X)
+                prob = F.softmax(y_hat, dim=1)
                 preds.append(y_hat.argmax(1))
+                probs.append(prob[:, 1].cpu())
                 labels.append(y)
 
-            if computeF1:
-                return (
-                    torchmetrics.functional.precision(
-                        torch.cat(preds), torch.cat(labels), "binary"
-                    ),
-                    torchmetrics.functional.recall(
-                        torch.cat(preds), torch.cat(labels), "binary"
-                    ),
-                    torchmetrics.functional.fbeta_score(
-                        torch.cat(preds), torch.cat(labels), "binary", beta=1.0
-                    ),
-                    torchmetrics.functional.auroc(
-                        torch.cat(preds).float(), torch.cat(labels), "binary"
-                    ),
-                    torchmetrics.functional.matthews_corrcoef(
-                        torch.cat(preds).float(), torch.cat(labels), "binary"
-                    ),
-                )
-            else:
-                return (
-                    torchmetrics.functional.accuracy(
-                        torch.cat(preds), torch.cat(labels), "binary"
-                    ),
-                    torchmetrics.functional.precision(
-                        torch.cat(preds), torch.cat(labels), "binary"
-                    ),
-                    torchmetrics.functional.recall(
-                        torch.cat(preds), torch.cat(labels), "binary"
-                    ),
-                )
+        true_y = torch.cat(labels).cpu().numpy()
+        predict_y = torch.cat(preds).cpu().numpy()
+        predict_prob = torch.cat(probs).cpu().numpy()
+
+        precision, recall, pf, F1, AUC, g_measure, g_mean, bal, MCC = get_measure(
+            true_y, predict_y
+        )
+
+        #         nodes_file = f"./data/graph/cdn/raw/{testProjectName}/{testVersion}/nodes.csv"
+        #         nodes_df = pd.read_csv(nodes_file)
+
+        #         LOC = np.array([
+        #             ast.literal_eval(m)[27]
+        #             for m in nodes_df["node_metrics"]
+        #         ])
+        # 读取传统 CSV 文件
+        tradition_file = "./data/tradition/{}/{}.csv".format(testProjectName, testVersion)
+        tradition_df = pd.read_csv(tradition_file)
+
+        # 从 CountLineCode 列获取 LOC
+        LOC = tradition_df["CountLineCode"].values
+
+        Popt, cErecall, cEprecision, cEfmeasure, cMCC, cPMI, cIFA, cPCI, c_ROI_PII, c_ROI_PCI, ceIFA, mRecall, mPrecision, mfmeasure, mMCC, mPMI, mIFA, mPCI, m_ROI_PII, m_ROI_PCI, meIFA = rank_measure(
+            predict_prob, LOC, true_y)
+
+        return [
+            precision, recall, pf, F1, AUC, g_measure, g_mean, bal, MCC, Popt, cErecall, cEprecision, cEfmeasure, cMCC,
+            cPMI, cIFA, cPCI, c_ROI_PII, c_ROI_PCI, ceIFA, mRecall, mPrecision, mfmeasure, mMCC, mPMI, mIFA, mPCI,
+            m_ROI_PII, m_ROI_PCI, meIFA
+        ]
+        # if computeF1:
+        #     return (
+        #         torchmetrics.functional.precision(
+        #             torch.cat(preds), torch.cat(labels), "binary"
+        #         ),
+        #         torchmetrics.functional.recall(
+        #             torch.cat(preds), torch.cat(labels), "binary"
+        #         ),
+        #         torchmetrics.functional.fbeta_score(
+        #             torch.cat(preds), torch.cat(labels), "binary", beta=1.0
+        #         ),
+        #         torchmetrics.functional.auroc(
+        #             torch.cat(preds).float(), torch.cat(labels), "binary"
+        #         ),
+        #         torchmetrics.functional.matthews_corrcoef(
+        #             torch.cat(preds).float(), torch.cat(labels), "binary"
+        #         ),
+        #     )
+        # else:
+        #     return (
+        #         torchmetrics.functional.accuracy(
+        #             torch.cat(preds), torch.cat(labels), "binary"
+        #         ),
+        #         torchmetrics.functional.precision(
+        #             torch.cat(preds), torch.cat(labels), "binary"
+        #         ),
+        #         torchmetrics.functional.recall(
+        #             torch.cat(preds), torch.cat(labels), "binary"
+        #         ),
+        #     )
 
     @staticmethod
     def train(
-        net,
-        train_iter,
-        test_iter,
-        num_epochs,
-        updater,
-        device,
-        printEpochs=64,
+            net,
+            train_iter,
+            test_iter,
+            testProjectName,
+            testVersion,
+            num_epochs,
+            updater,
+            device,
+            printEpochs=64,
     ):
         net.apply(MyUtils.weight_init)
         weight = MyUtils.class_weight(train_iter.dataset.labels.numpy(), device)
@@ -220,7 +298,7 @@ class MyUtils(object):
             train_loss, train_acc = MyUtils.train_epoch(
                 net, train_iter, F.cross_entropy, weight, updater, device
             )
-            evam = MyUtils.evaluate(net, test_iter, device)
+            evam = MyUtils.evaluate(net, test_iter, device, testProjectName, testVersion)
             if epoch % printEpochs == 0:
                 print(
                     "Epoch {}: train loss {:.4f}  train acc: {:.5f}  test acc {:.5f}  test P {:.5f}  test R {:.5f}\n".format(
